@@ -306,13 +306,21 @@ class LicenseManager
             return false;
         }
 
+        $existing = $this->store->get('license');
+
         try {
             $response = $this->client->validate($licenseKey, Request::currentDomain());
         } catch (Exception $e) {
-            if ($e instanceof ApiException && $e->getErrorCode() === LicenseErrorCode::DOMAIN_NOT_ALLOWED) {
+            if ($e instanceof ApiException
+                && $e->getErrorCode() === LicenseErrorCode::DOMAIN_NOT_ALLOWED
+                && $this->refreshStillApplies($existing)) {
                 $this->recordFailedCheck($e, $licenseKey);
             }
 
+            return false;
+        }
+
+        if (! $this->refreshStillApplies($existing)) {
             return false;
         }
 
@@ -438,12 +446,33 @@ class LicenseManager
 
         try {
             $response = $this->client->validate($licenseKey, '');
-            $this->store->set('license', $this->mapApiResponse($response, $licenseKey, null, $existing, true));
-
-            return true;
         } catch (Exception $e) {
-            return $this->recordFailedCheck($e, $licenseKey);
+            return $this->refreshStillApplies($existing) && $this->recordFailedCheck($e, $licenseKey);
         }
+
+        if (! $this->refreshStillApplies($existing)) {
+            return false;
+        }
+
+        $current = $this->store->get('license');
+        $this->store->set('license', $this->mapApiResponse($response, $licenseKey, null, $current, true));
+
+        return true;
+    }
+
+    /**
+     * Ignore stale replies, including a key replacement within the same second.
+     *
+     * @param  array<string, mixed>  $before
+     */
+    private function refreshStillApplies(array $before): bool
+    {
+        $this->store->reload();
+        $current = $this->store->get('license');
+
+        return $current !== null
+            && ($current['activated_at'] ?? null) === ($before['activated_at'] ?? null)
+            && ($current['license_key'] ?? null) === ($before['license_key'] ?? null);
     }
 
     /**

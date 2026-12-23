@@ -162,6 +162,14 @@ if (! function_exists('get_plugins')) {
     }
 }
 
+if (! function_exists('wp_cache_delete')) {
+    function wp_cache_delete($key, $group = ''): bool
+    {
+        // The stub reads options directly from the shared array.
+        return false;
+    }
+}
+
 if (! function_exists('get_option')) {
     function get_option(string $key, $default = false)
     {

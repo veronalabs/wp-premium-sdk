@@ -6,6 +6,7 @@ use PHPUnit\Framework\TestCase;
 use VeronaLabs\WpPremiumSdk\Config\ClientConfig;
 use VeronaLabs\WpPremiumSdk\Encryption\SodiumEncryptor;
 use VeronaLabs\WpPremiumSdk\Http\ApiClient;
+use VeronaLabs\WpPremiumSdk\Http\ApiException;
 use VeronaLabs\WpPremiumSdk\License\ActivationVetoedException;
 use VeronaLabs\WpPremiumSdk\License\LicenseClient;
 use VeronaLabs\WpPremiumSdk\License\LicenseErrorCode;
@@ -1055,6 +1056,65 @@ class LicenseManagerTest extends TestCase
         $data['last_validated_at'] -= $seconds;
         $data['last_success_at'] -= $seconds;
         $this->store->set('license', $data);
+    }
+
+    public static function overlappingRefreshes(): array
+    {
+        $cases = [];
+        foreach (['refreshStatus', 'refreshSites'] as $method) {
+            foreach (['removed', 'reactivated', 'replaced'] as $change) {
+                foreach ([false, true] as $refused) {
+                    $case = $method.' '.$change.($refused ? ' refusal' : ' success');
+                    $cases[$case] = [$method, $change, $refused];
+                }
+            }
+        }
+
+        return $cases;
+    }
+
+    /** @dataProvider overlappingRefreshes */
+    public function test_refresh_discards_an_answer_for_a_previous_activation(string $method, string $change, bool $refused): void
+    {
+        $this->activateWith(gmdate('c', time() + 30 * 86400));
+        $other = clone $this->store;
+        $other->resetCache();
+        $expected = $other->get('license');
+        $encryptor = new SodiumEncryptor('wp_statistics_premium_cipher');
+
+        if ($change === 'removed') {
+            $expected = null;
+        } elseif ($change === 'reactivated') {
+            $expected['activated_at']++;
+        } else {
+            // Replacement in the same second, without a new timestamp.
+            $expected['license_key'] = $encryptor->encrypt('KEY-002');
+        }
+
+        $client = $this->createMock(LicenseClient::class);
+        $client->expects($this->once())->method('validate')->willReturnCallback(
+            static function () use ($other, $expected, $refused) {
+                if ($expected === null) {
+                    $other->delete('license');
+                } else {
+                    $other->set('license', $expected);
+                }
+
+                if ($refused) {
+                    throw new ApiException('Domain not activated', LicenseErrorCode::DOMAIN_NOT_ALLOWED, [], 403);
+                }
+
+                return ['success' => true, 'license' => ['status' => 'active', 'features' => ['new-feature']]];
+            }
+        );
+
+        $manager = new LicenseManager($client, $this->store, $encryptor);
+        $result = $manager->$method();
+
+        $other->resetCache();
+        $this->assertSame($expected, $other->get('license'));
+        $this->assertSame($expected, $this->store->get('license'));
+        $this->assertFalse($result);
     }
 
     /**

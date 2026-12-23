@@ -191,6 +191,16 @@ class PremiumStore
         return is_array($stored) && is_string($stored['code_verifier'] ?? null) ? $stored['code_verifier'] : '';
     }
 
+    /**
+     * Re-read the non-autoloaded option after waiting on a remote request.
+     * Another PHP process may have changed it while both caches stayed warm.
+     */
+    public function reload(): void
+    {
+        $this->resetCache();
+        wp_cache_delete($this->config->optionKey(), 'options');
+    }
+
     public function resetCache(): void
     {
         $this->cache = null;
